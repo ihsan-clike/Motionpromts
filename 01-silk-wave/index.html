@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silk wave</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const LOOP = 8;                       // seconds: the motion and the light sweep both repeat here
+const COLS = 1000, ROWS = 250;        // 250,000 points
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 50);
+camera.position.set(0, 0, 7.4);
+
+const pos = new Float32Array(COLS * ROWS * 3), seed = new Float32Array(COLS * ROWS);
+let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+for (let i = 0, k = 0; i < COLS; i++) for (let j = 0; j < ROWS; j++, k++) {
+  pos[k*3]   = (i + rnd()) / COLS * 2 - 1;      // along the ribbon
+  pos[k*3+1] = (j + rnd() * 1.6) / ROWS * 2 - 1; // across the ribbon
+  seed[k] = rnd();
+}
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+geo.setAttribute('seed', new THREE.BufferAttribute(seed, 1));
+
+const uniforms = {
+  uPhase: { value: 0 }, uMouse: { value: new THREE.Vector2(9, 9) }, uForce: { value: 0 },
+  uHalf: { value: 6 }, uSize: { value: 1 }, uSweep: { value: -2 }
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute float seed; uniform float uPhase,uForce,uHalf,uSize,uSweep; uniform vec2 uMouse;
+    varying float vA; varying float vWarm;
+    void main(){
+      float u=position.x, v=position.y, p=uPhase;
+      float x=u*uHalf*1.25;
+      // layered sines, whole-number speeds so the loop closes
+      float mid=.62*sin(u*3.1+p)+.30*sin(u*5.3-p*2.+1.2)+.12*sin(u*9.7+p*3.);
+      float twist=u*4.2+.9*sin(u*2.1+p)+p;
+      float width=1.05+.42*sin(u*2.7-p+.6);
+      float fold=.13*sin(v*5.+u*6.-p*2.);
+      vec3 q=vec3(x, mid+cos(twist)*v*width+fold, sin(twist)*v*width*1.25+.25*sin(u*7.+p));
+      // a few loose points around the edges
+      float loose=pow(seed,14.)*.55;
+      q.y+=loose*sin(seed*91.+p); q.z+=loose*cos(seed*57.-p);
+      // drift away from the cursor
+      vec2 d=q.xy-uMouse; float r=length(d);
+      float ragged=.55+.9*fract(seed*37.);
+      float push=uForce*exp(-r*r*2.6)*ragged;
+      q.xy+=normalize(d+1e-4)*push*.46; q.z+=push*1.3*(seed-.35);
+      vec4 mv=modelViewMatrix*vec4(q,1.);
+      gl_Position=projectionMatrix*mv;
+      gl_PointSize=uSize*(1.+seed*.9)*(7.4/-mv.z);
+      float edge=smoothstep(1.25,.75,abs(v));
+      float face=.35+.65*abs(sin(twist));
+      vA=edge*face*(.30+.70*seed)*smoothstep(3.2,-1.6,-q.z-1.2);
+      float w=(u-uSweep+.12*sin(v*3.));
+      vWarm=exp(-w*w*11.);
+      vA*=1.+vWarm*1.1;
+    }`,
+  fragmentShader: `
+    varying float vA; varying float vWarm;
+    void main(){
+      float d=length(gl_PointCoord-.5); float a=smoothstep(.5,.05,d);
+      vec3 c=mix(vec3(.80,.86,.95),vec3(1.,.46,.13),clamp(vWarm*1.15,0.,1.));
+      gl_FragColor=vec4(c,a*vA*.25);
+    }`
+});
+const silk = new THREE.Points(geo, mat);
+silk.frustumCulled = false; silk.rotation.z = -.16;
+scene.add(silk);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), .26, .42, .34);
+composer.addPass(bloom); composer.addPass(new OutputPass());
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h); composer.setSize(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  uniforms.uHalf.value = Math.max(2.9, Math.tan(camera.fov * Math.PI / 360) * camera.position.z * camera.aspect);
+  uniforms.uSize.value = Math.max(1.25, h / 620) * Math.min(devicePixelRatio, 2);
+}
+addEventListener('resize', resize); resize();
+
+// spring for the cursor: chases the pointer, overshoots a little, settles
+const target = { x: 9, y: 9, on: 0 }, cur = { x: 0, y: 0, vx: 0, vy: 0, f: 0, vf: 0 };
+function aim(px, py, on = 1) {
+  const hh = Math.tan(camera.fov * Math.PI / 360) * camera.position.z;
+  const x = (px / innerWidth * 2 - 1) * hh * camera.aspect, y = -(py / innerHeight * 2 - 1) * hh;
+  const c = Math.cos(-silk.rotation.z), n = Math.sin(-silk.rotation.z);
+  target.x = x * c - y * n; target.y = x * n + y * c;
+  if (!target.on && on && cur.f < .02) { cur.x = target.x; cur.y = target.y; }
+  target.on = on;
+}
+addEventListener('pointermove', e => aim(e.clientX, e.clientY));
+document.addEventListener('pointerleave', () => target.on = 0);
+function spring(dt) {
+  const n = Math.max(1, Math.round(dt / .008)), h = dt / n;
+  for (let i = 0; i < n; i++) {
+    cur.vx += ((target.x - cur.x) * 60 - cur.vx * 11) * h; cur.x += cur.vx * h;
+    cur.vy += ((target.y - cur.y) * 60 - cur.vy * 11) * h; cur.y += cur.vy * h;
+    cur.vf += ((target.on - cur.f) * 38 - cur.vf * 7) * h; cur.f += cur.vf * h;
+  }
+  uniforms.uMouse.value.set(cur.x, cur.y); uniforms.uForce.value = cur.f;
+}
+function draw(t, dt) {
+  const k = (t % LOOP) / LOOP;
+  uniforms.uPhase.value = k * Math.PI * 2;
+  uniforms.uSweep.value = -1.6 + 3.2 * k * 1.35;
+  spring(dt); composer.render();
+}
+window.silkFrame = (t, dt, m) => { if (m) aim(m[0], m[1], m[2]); draw(t, dt); };
+if (!new URLSearchParams(location.search).has('manual')) {
+  let last = performance.now();
+  renderer.setAnimationLoop(now => { const dt = Math.min(.05, (now - last) / 1000); last = now; draw(now / 1000, dt); });
+}
+window.silkReady = true;
+</script>
+</body>
+</html>

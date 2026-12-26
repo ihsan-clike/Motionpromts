@@ -1,0 +1,1 @@
+Build a full-screen three.js hero. Black background. 250k tiny white points form a twisting silk ribbon, moved by layered sine waves, additive blending, soft bloom. Points drift away from the cursor and spring back. Every 8s a warm orange light sweeps across. One HTML file.
